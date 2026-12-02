@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "lerna run build --scope=@mifiel/api-client --scope=@mifiel/api-client-auth && pnpm run build:widget",
-    "build:widget": "lerna run build --scope=@mifiel/widget && lerna run build --scope=@mifiel/widget-react --scope=@mifiel/widget-vue --scope=@mifiel/widget-angular",
+    "build:widget": "lerna run build --scope=@mifiel/widget-react --scope=@mifiel/widget-vue --scope=@mifiel/widget-angular",
     "husky": "husky",
     "lint": "lerna run lint",
     "postpublish": "pinst --enable",
