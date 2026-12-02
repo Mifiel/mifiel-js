@@ -1,46 +1,55 @@
+# Tag main after the bump lands. Squash and rebase drop locally tagged commits,
+# and the next conventional-commit bump only sees ancestor tags. Use
+# `lerna version --no-push --no-git-tag-version`, merge, then tag that main
+# commit. Push at most three tags at a time (GitHub emits no event for more).
 name: Publish
 
 on:
   push:
-    branches:
-      - main
+    tags:
+      - '@mifiel/*@*'
+
+# One publish at a time. A later run skips versions the earlier run already shipped.
+concurrency:
+  group: publish
+  cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
       id-token: write # npm trusted publisher (OIDC)
       packages: write # publish to GitHub Packages with GITHUB_TOKEN
-    strategy:
-      matrix:
-        node-version: [22.x]
     steps:
       - name: 👉🏼 Checkout
         uses: actions/checkout@v6
         with:
-          # pulls all commits (needed for lerna / semantic release to correctly version) — see https://github.com/lerna/lerna/issues/2542
-          fetch-depth: 0
-          # PAT of a user on the ruleset bypass list (required to push version bumps to protected main)
-          token: ${{ secrets.RELEASE_GITHUB_TOKEN }}
-      - name: 🤖 Git Bot Identity
+          persist-credentials: false
+      - name: 🔖 Check release tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          tag="$RELEASE_TAG"
+          [[ "$tag" =~ ^@mifiel/[^@]+@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Refusing tag '$tag'"; exit 1; }
+          name="${tag%@*}"; version="${tag##*@}"
+          matches=$(jq -r --arg n "$name" 'select(.name == $n) | input_filename + " " + .version' packages/*/package.json)
+          [ "$(printf '%s\n' "$matches" | grep -c .)" -eq 1 ] || { echo "Tag $tag does not name one package: ${matches:-none}"; exit 1; }
+          printf '%s\n' "$matches" | grep -q " $version$" || { echo "Tag $tag does not match $matches"; exit 1; }
+          echo "Tag $tag matches ${matches% *}."
       - name: 📥 Setup pnpm
         uses: pnpm/action-setup@v4
-      - name: 📦️ Use Node.js ${{ matrix.node-version }}
+      - name: 📦️ Use Node.js 22.x
         uses: actions/setup-node@v6
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: 'pnpm'
+          node-version: 22.x
+          cache: pnpm
           scope: '@mifiel'
       - name: 🚚 Install dependencies
         run: pnpm install --frozen-lockfile
       - name: 👷 Build packages
         run: pnpm run build
-      - name: 🔖 Release New Version
-        run: pnpm run release:version --yes
       - uses: actions/setup-node@v6
         with:
           registry-url: https://npm.pkg.github.com
@@ -53,6 +62,25 @@ jobs:
         with:
           registry-url: https://registry.npmjs.org
           scope: '@mifiel'
-      - name: 📦 Publish to NPM
-        # Trusted publisher: lerna exchanges the GitHub OIDC token. Do not set NODE_AUTH_TOKEN here.
-        run: pnpm run release:publish from-package --no-verify-access --registry https://registry.npmjs.org --yes
+      - name: 📌 Install npm for staged publishing
+        run: npm install -g npm@11.21.3 --no-fund --no-audit && npm --version
+      - name: 📦 Stage unpublished packages on npm
+        run: |
+          set -euo pipefail
+          registry=https://registry.npmjs.org/
+          # models and auth, then api-client; widget, then its wrappers.
+          for dir in packages/models packages/api-client-auth packages/api-client packages/widget-stencil packages/widget-angular packages/widget-react packages/widget-vue; do
+            name=$(jq -r .name "$dir/package.json"); version=$(jq -r .version "$dir/package.json")
+            [ "$(jq -r .private "$dir/package.json")" = true ] && { echo "skip $name (private)"; continue; }
+            if npm view "$name@$version" version --registry "$registry" >/dev/null 2>"$RUNNER_TEMP/view.err"; then echo "skip $name@$version (already on npm)"; continue; fi
+            grep -q E404 "$RUNNER_TEMP/view.err" || { cat "$RUNNER_TEMP/view.err" >&2; exit 1; }
+            tarball=$(pnpm --dir "$dir" pack --pack-destination "$RUNNER_TEMP" | tail -n 1)
+            extra=()
+            if [[ "$version" == *-* ]]; then id="${version#*-}"; id="${id%%.*}"; case "$id" in ''|[0-9]*|x|X|\*) id=prerelease ;; esac; extra=(--tag "$id"); fi
+            echo "+ npm stage publish $tarball --access public ${extra[*]:-}"
+            if npm stage publish "$tarball" --access public --ignore-scripts --registry "$registry" "${extra[@]}" >"$RUNNER_TEMP/stage.out" 2>"$RUNNER_TEMP/stage.err"; then
+              cat "$RUNNER_TEMP/stage.out" "$RUNNER_TEMP/stage.err"
+            elif grep -q E409 "$RUNNER_TEMP/stage.err" && grep -q 'Cannot stage previously published version' "$RUNNER_TEMP/stage.err"; then
+              echo "skip $name@$version (already staged)"
+            else cat "$RUNNER_TEMP/stage.out" "$RUNNER_TEMP/stage.err" >&2; exit 1; fi
+          done
