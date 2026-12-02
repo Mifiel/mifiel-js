@@ -14,9 +14,14 @@ allowBuilds:
   nx: true
   unrs-resolver: true
 
-# pnpm 11 defaults this to 1440 minutes when the key is omitted. That
-# default rejects a security patch on the day it is published.
-minimumReleaseAge: 0
+minimumReleaseAge: 10080 # 7 days
+
+# Security exemptions. Each entry is an exact patched release still inside
+# the 7-day window. Remove an entry once that version is older than 7 days.
+minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2
+  - tar@8.0.5
+  - websocket-driver@0.8.3
 
 registries:
   "@mifiel": https://npm.pkg.github.com
