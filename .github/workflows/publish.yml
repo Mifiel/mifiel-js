@@ -1,7 +1,7 @@
-# Maintainers run `pnpm exec lerna version --no-push` locally (bump, changelog,
-# commit, and per-package tags such as @mifiel/widget-vue@1.0.1), open a PR,
-# merge it, then push those tags. This job waits for the release environment.
-# It never commits, tags, or pushes.
+# Tag main after the bump lands. Squash and rebase drop locally tagged commits,
+# and the next conventional-commit bump only sees ancestor tags. Use
+# `lerna version --no-push --no-git-tag-version`, merge, then tag that main
+# commit. Push at most three tags at a time (GitHub emits no event for more).
 name: Publish
 
 on:
@@ -9,8 +9,7 @@ on:
     tags:
       - '@mifiel/*@*'
 
-# Pushing several package tags at once starts one run per tag. Queue them so
-# the from-package checks below cannot publish the same version twice.
+# One publish at a time. A later run skips versions the earlier run already shipped.
 concurrency:
   group: publish
   cancel-in-progress: false
@@ -21,271 +20,67 @@ jobs:
     environment: release
     permissions:
       contents: read
-      id-token: write # npm trusted publisher (OIDC). Do not set NODE_AUTH_TOKEN.
-      packages: write # GitHub Packages with GITHUB_TOKEN. That registry has no staging.
+      id-token: write # npm trusted publisher (OIDC)
+      packages: write # publish to GitHub Packages with GITHUB_TOKEN
     steps:
       - name: 👉🏼 Checkout
         uses: actions/checkout@v6
         with:
           persist-credentials: false
-
       - name: 🔖 Check release tag
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          node <<'EOF'
-          const fs = require('fs');
-          const path = require('path');
-
-          const tag = process.env.RELEASE_TAG || '';
-          const match = /^(@mifiel\/[^@]+)@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(tag);
-          if (!match) {
-            console.error(`Refusing to publish from tag '${tag}'. Expected @mifiel/<name>@X.Y.Z.`);
-            process.exit(1);
-          }
-
-          const [, taggedName, taggedVersion] = match;
-          const manifests = fs
-            .readdirSync('packages')
-            .sort()
-            .flatMap((dir) => {
-              const manifestPath = path.join('packages', dir, 'package.json');
-              if (!fs.existsSync(manifestPath)) return [];
-              const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-              return [{ manifestPath, name: manifest.name, version: manifest.version }];
-            });
-          const found = manifests.filter((pkg) => pkg.name === taggedName);
-          if (found.length !== 1) {
-            console.error(`Tag ${tag} does not name a single packages/*/package.json (found ${found.length}).`);
-            process.exit(1);
-          }
-          if (found[0].version !== taggedVersion) {
-            console.error(`Tag ${tag} does not match ${found[0].manifestPath} version ${found[0].version}.`);
-            process.exit(1);
-          }
-          console.log(
-            `Tag ${tag} matches ${found[0].manifestPath}. Versions missing from the registries will be published.`,
-          );
-          EOF
-
+          tag="$RELEASE_TAG"
+          [[ "$tag" =~ ^@mifiel/[^@]+@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Refusing tag '$tag'"; exit 1; }
+          name="${tag%@*}"; version="${tag##*@}"
+          matches=$(jq -r --arg n "$name" 'select(.name == $n) | input_filename + " " + .version' packages/*/package.json)
+          [ "$(printf '%s\n' "$matches" | grep -c .)" -eq 1 ] || { echo "Tag $tag does not name one package: ${matches:-none}"; exit 1; }
+          printf '%s\n' "$matches" | grep -q " $version$" || { echo "Tag $tag does not match $matches"; exit 1; }
+          echo "Tag $tag matches ${matches% *}."
       - name: 📥 Setup pnpm
         uses: pnpm/action-setup@v4
-
       - name: 📦️ Use Node.js 22.x
         uses: actions/setup-node@v6
         with:
           node-version: 22.x
           cache: pnpm
           scope: '@mifiel'
-
       - name: 🚚 Install dependencies
         run: pnpm install --frozen-lockfile
-
       - name: 👷 Build packages
         run: pnpm run build
-
-      - name: 🔐 Configure GitHub Packages registry
-        uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22.x
           registry-url: https://npm.pkg.github.com
           scope: '@mifiel'
-
       - name: 📦 Publish to Github Packages
-        # from-package publishes only versions missing from this registry, and does not commit or tag.
         run: pnpm run release:publish from-package --no-verify-access --registry https://npm.pkg.github.com --yes
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: 🔐 Configure npm registry
-        uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22.x
           registry-url: https://registry.npmjs.org
           scope: '@mifiel'
-
       - name: 📌 Install npm for staged publishing
+        run: npm install -g npm@11.21.3 --no-fund --no-audit && npm --version
+      - name: 📦 Stage unpublished packages on npm
         run: |
           set -euo pipefail
-          npm install -g npm@11.21.3 --no-fund --no-audit
-          node <<'EOF'
-          const { execFileSync } = require('child_process');
-          const [major, minor] = process.versions.node.split('.').map(Number);
-          if (major < 22 || (major === 22 && minor < 14)) {
-            console.error(`Node >= 22.14.0 required for npm stage publish, found ${process.version}`);
-            process.exit(1);
-          }
-          const npmVersion = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
-          const [nMajor, nMinor] = npmVersion.split('.').map(Number);
-          if (nMajor < 11 || (nMajor === 11 && nMinor < 15)) {
-            console.error(`npm >= 11.15.0 required for npm stage publish, found ${npmVersion}`);
-            process.exit(1);
-          }
-          console.log(`Using Node ${process.version} and npm ${npmVersion}`);
-          EOF
-
-      - name: 📦 Stage unpublished packages on npm
-        # Trusted publisher exchanges the GitHub OIDC token. Do not set NODE_AUTH_TOKEN.
-        run: |
-          node <<'EOF'
-          const fs = require('fs');
-          const path = require('path');
-          const { execFileSync, spawnSync } = require('child_process');
-
-          const registry = 'https://registry.npmjs.org/';
-          const depFields = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
-
-          function text(value) {
-            if (value == null) return '';
-            return Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
-          }
-
-          function readPackages() {
-            return fs
-              .readdirSync('packages')
-              .sort()
-              .map((dir) => path.join('packages', dir))
-              .filter((dir) => fs.existsSync(path.join(dir, 'package.json')))
-              .map((dir) => ({
-                dir,
-                manifestPath: path.join(dir, 'package.json'),
-                manifest: JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')),
-              }));
-          }
-
-          // Dependencies first, matching lerna's topological publish order.
-          function topo(packages) {
-            const byName = new Map(packages.map((pkg) => [pkg.manifest.name, pkg]));
-            const visiting = new Set();
-            const visited = new Set();
-            const ordered = [];
-            function visit(pkg) {
-              if (visited.has(pkg.manifest.name) || visiting.has(pkg.manifest.name)) return;
-              visiting.add(pkg.manifest.name);
-              for (const field of depFields) {
-                for (const [name, spec] of Object.entries(pkg.manifest[field] || {})) {
-                  if (typeof spec === 'string' && spec.startsWith('workspace:') && byName.has(name)) {
-                    visit(byName.get(name));
-                  }
-                }
-              }
-              visiting.delete(pkg.manifest.name);
-              visited.add(pkg.manifest.name);
-              ordered.push(pkg);
-            }
-            for (const pkg of packages) visit(pkg);
-            return ordered;
-          }
-
-          // lerna publish rewrites workspace:* to the local package's exact version.
-          function publishedSpec(spec, localVersion) {
-            const raw = spec.slice('workspace:'.length);
-            if (raw === '*' || raw === '') return localVersion;
-            if (raw === '^') return `^${localVersion}`;
-            if (raw === '~') return `~${localVersion}`;
-            return raw;
-          }
-
-          function rewriteWorkspaceSpecs(manifest, versions) {
-            const next = JSON.parse(JSON.stringify(manifest));
-            for (const field of depFields) {
-              for (const [name, spec] of Object.entries(next[field] || {})) {
-                if (typeof spec !== 'string' || !spec.startsWith('workspace:')) continue;
-                const localVersion = versions.get(name);
-                if (!localVersion) {
-                  throw new Error(`${manifest.name} ${field}.${name} is "${spec}", but that workspace package is missing`);
-                }
-                next[field][name] = publishedSpec(spec, localVersion);
-              }
-            }
-            return next;
-          }
-
-          function isOnNpm(name, version) {
-            try {
-              execFileSync(
-                'npm',
-                ['view', `${name}@${version}`, 'version', '--registry', registry],
-                { stdio: ['ignore', 'pipe', 'pipe'] },
-              );
-              return true;
-            } catch (err) {
-              const detail = `${text(err.stdout)}${text(err.stderr)}`;
-              if (detail.includes('E404')) return false;
-              process.stderr.write(detail);
-              throw err;
-            }
-          }
-
-          function distTag(version) {
-            const match = /^\d+\.\d+\.\d+-(.+)$/.exec(version);
-            if (!match) return null;
-            const id = match[1].split('.')[0];
-            // npm rejects tags that are themselves semver ranges, including numeric ids.
-            return /^\d/.test(id) ? 'prerelease' : id;
-          }
-
-          function stage(pkg) {
-            const args = [
-              'stage',
-              'publish',
-              '--ignore-scripts',
-              '--access',
-              'public',
-              '--workspace',
-              pkg.manifest.name,
-              '--registry',
-              registry,
-            ];
-            const tag = distTag(pkg.manifest.version);
-            if (tag) args.push('--tag', tag);
-            console.log(`+ npm ${args.join(' ')}`);
-            const result = spawnSync('npm', args, { encoding: 'utf8' });
-            if (result.stdout) process.stdout.write(result.stdout);
-            if (result.stderr) process.stderr.write(result.stderr);
-            if (result.error) throw result.error;
-            if (result.status === 0) return true;
-            const detail = `${text(result.stdout)}${text(result.stderr)}`;
-            // A version already in the stage queue returns E409 with this message.
-            // Leave it for the maintainer to approve; do not fail the re-run.
-            if (
-              detail.includes('E409') &&
-              detail.includes('Cannot stage previously published version')
-            ) {
-              console.log(`skip ${pkg.manifest.name}@${pkg.manifest.version} (already staged)`);
-              return false;
-            }
-            throw new Error(
-              `npm stage publish failed for ${pkg.manifest.name}@${pkg.manifest.version} (exit ${result.status})`,
-            );
-          }
-
-          const packages = topo(readPackages());
-          const versions = new Map(packages.map((pkg) => [pkg.manifest.name, pkg.manifest.version]));
-          let staged = 0;
-
-          for (const pkg of packages) {
-            const { name, version, private: isPrivate } = pkg.manifest;
-            if (isPrivate) {
-              console.log(`skip ${name} (private)`);
-              continue;
-            }
-            if (isOnNpm(name, version)) {
-              console.log(`skip ${name}@${version} (already on npm)`);
-              continue;
-            }
-
-            const original = fs.readFileSync(pkg.manifestPath);
-            fs.writeFileSync(
-              pkg.manifestPath,
-              `${JSON.stringify(rewriteWorkspaceSpecs(pkg.manifest, versions), null, 2)}\n`,
-            );
-            try {
-              if (stage(pkg)) staged += 1;
-            } finally {
-              fs.writeFileSync(pkg.manifestPath, original);
-            }
-          }
-
-          console.log(staged === 0 ? 'No unpublished packages to stage.' : `Staged ${staged} package(s).`);
-          EOF
+          registry=https://registry.npmjs.org/
+          # models and auth, then api-client; widget, then its wrappers.
+          for dir in packages/models packages/api-client-auth packages/api-client packages/widget-stencil packages/widget-angular packages/widget-react packages/widget-vue; do
+            name=$(jq -r .name "$dir/package.json"); version=$(jq -r .version "$dir/package.json")
+            [ "$(jq -r .private "$dir/package.json")" = true ] && { echo "skip $name (private)"; continue; }
+            if npm view "$name@$version" version --registry "$registry" >/dev/null 2>"$RUNNER_TEMP/view.err"; then echo "skip $name@$version (already on npm)"; continue; fi
+            grep -q E404 "$RUNNER_TEMP/view.err" || { cat "$RUNNER_TEMP/view.err" >&2; exit 1; }
+            tarball=$(pnpm --dir "$dir" pack --pack-destination "$RUNNER_TEMP" | tail -n 1)
+            extra=()
+            if [[ "$version" == *-* ]]; then id="${version#*-}"; id="${id%%.*}"; case "$id" in ''|[0-9]*|x|X|\*) id=prerelease ;; esac; extra=(--tag "$id"); fi
+            echo "+ npm stage publish $tarball --access public ${extra[*]:-}"
+            if npm stage publish "$tarball" --access public --ignore-scripts --registry "$registry" "${extra[@]}" >"$RUNNER_TEMP/stage.out" 2>"$RUNNER_TEMP/stage.err"; then
+              cat "$RUNNER_TEMP/stage.out" "$RUNNER_TEMP/stage.err"
+            elif grep -q E409 "$RUNNER_TEMP/stage.err" && grep -q 'Cannot stage previously published version' "$RUNNER_TEMP/stage.err"; then
+              echo "skip $name@$version (already staged)"
+            else cat "$RUNNER_TEMP/stage.out" "$RUNNER_TEMP/stage.err" >&2; exit 1; fi
+          done
