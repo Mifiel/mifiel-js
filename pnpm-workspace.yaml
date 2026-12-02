@@ -14,5 +14,9 @@ allowBuilds:
   nx: true
   unrs-resolver: true
 
+# pnpm 11 defaults this to 1440 minutes when the key is omitted. That
+# default rejects a security patch on the day it is published.
+minimumReleaseAge: 0
+
 registries:
   "@mifiel": https://npm.pkg.github.com
