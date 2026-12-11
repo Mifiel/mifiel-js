@@ -2,57 +2,101 @@ name: Publish
 
 on:
   push:
-    branches:
-      - main
+    tags:
+      - '@mifiel/*@*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.x
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build packages
+        run: pnpm run build
+      - name: Verify tag matches package and pack
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG##*@}"
+          PKG="${TAG%@$VERSION}"
+          echo "Package: $PKG"
+          echo "Version: $VERSION"
+
+          export PKG
+          PKG_JSON=$(node -e '
+            const fs = require("fs"), path = require("path");
+            const pkg = process.env.PKG;
+            for (const dir of fs.readdirSync("packages")) {
+              const f = path.join("packages", dir, "package.json");
+              if (!fs.existsSync(f)) continue;
+              if (JSON.parse(fs.readFileSync(f, "utf8")).name === pkg) {
+                console.log(f);
+                process.exit(0);
+              }
+            }
+            console.error("Package not found:", pkg);
+            process.exit(1);
+          ')
+          PKG_VERSION=$(node -p "require('./$PKG_JSON').version")
+          if [ "$PKG_VERSION" != "$VERSION" ]; then
+            echo "Tag version $VERSION does not match package.json $PKG_VERSION"
+            exit 1
+          fi
+
+          TARBALL=$(pnpm --filter "$PKG" pack --pack-destination . | tail -1)
+          if tar -xOzf "$TARBALL" package/package.json | grep -q 'workspace:'; then
+            echo "Packed package.json still contains workspace: protocol"
+            exit 1
+          fi
+          echo "tarball=$TARBALL" >> "$GITHUB_ENV"
+      - name: Upload package tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-tarball
+          path: ${{ env.tarball }}
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
-      id-token: write # npm trusted publisher (OIDC)
-      packages: write # publish to GitHub Packages with GITHUB_TOKEN
-    strategy:
-      matrix:
-        node-version: [22.x]
+      id-token: write
     steps:
-      - name: 👉🏼 Checkout
-        uses: actions/checkout@v6
+      - name: Download package tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # pulls all commits (needed for lerna / semantic release to correctly version) — see https://github.com/lerna/lerna/issues/2542
-          fetch-depth: 0
-          # PAT of a user on the ruleset bypass list (required to push version bumps to protected main)
-          token: ${{ secrets.RELEASE_GITHUB_TOKEN }}
-      - name: 🤖 Git Bot Identity
-        run: |
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-      - name: 📥 Setup pnpm
-        uses: pnpm/action-setup@v4
-      - name: 📦️ Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v6
+          name: package-tarball
+          path: .
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: 'pnpm'
-          scope: '@mifiel'
-      - name: 🚚 Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: 👷 Build packages
-        run: pnpm run build
-      - name: 🔖 Release New Version
-        run: pnpm run release:version --yes
-      - uses: actions/setup-node@v6
-        with:
-          registry-url: https://npm.pkg.github.com
-          scope: '@mifiel'
-      - name: 📦 Publish to Github Packages
-        run: pnpm run release:publish from-package --no-verify-access --registry https://npm.pkg.github.com --yes
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-node@v6
-        with:
+          node-version: 22.x
           registry-url: https://registry.npmjs.org
-          scope: '@mifiel'
-      - name: 📦 Publish to NPM
-        # Trusted publisher: lerna exchanges the GitHub OIDC token. Do not set NODE_AUTH_TOKEN here.
-        run: pnpm run release:publish from-package --no-verify-access --registry https://registry.npmjs.org --yes
+      - name: Ensure npm supports trusted publishing
+        run: |
+          NPM_VERSION="$(npm --version)"
+          node -e "
+            const p = process.argv[1].split('.').map(Number);
+            const ok = p[0] > 11 || (p[0] === 11 && (p[1] > 5 || (p[1] === 5 && p[2] >= 1)));
+            process.exit(ok ? 0 : 1);
+          " "$NPM_VERSION" || npm install -g npm@11.5.1
+      - name: Publish to npm
+        run: npm publish ./*.tgz --provenance --access public
