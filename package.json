@@ -23,8 +23,7 @@
     "postpublish": "pinst --enable",
     "prepare": "husky install",
     "prepublishOnly": "pinst --disable",
-    "release:publish": "lerna publish",
-    "release:version": "lerna version",
+    "release:version": "lerna version --conventional-commits --no-git-tag-version --no-push",
     "test": "lerna run test"
   },
   "packageManager": "pnpm@11.5.3",
