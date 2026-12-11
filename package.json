@@ -21,7 +21,7 @@
     "husky": "husky",
     "lint": "lerna run lint",
     "postpublish": "pinst --enable",
-    "prepare": "husky install",
+    "prepare": "husky",
     "prepublishOnly": "pinst --disable",
     "release:version": "lerna version --conventional-commits --no-git-tag-version --no-push",
     "test": "lerna run test"

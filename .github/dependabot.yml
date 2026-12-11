@@ -12,6 +12,9 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     # TypeScript 7+ and Angular 22+ are not yet a compatible set for this repo
     # (Angular 21/22 require TypeScript <6.1; Angular 22 also needs Node >=22.22.3).
     ignore:
@@ -34,6 +37,9 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       api-client-auth-deps:
         patterns: ["*"]
@@ -45,6 +51,9 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       api-client-deps:
         patterns: ["*"]
@@ -56,6 +65,9 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       models-deps:
         patterns: ["*"]
@@ -67,6 +79,9 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     ignore:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
@@ -87,6 +102,9 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     ignore:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
@@ -101,6 +119,9 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       widget-stencil-deps:
         patterns: ["*"]
@@ -112,6 +133,22 @@ updates:
     # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
       default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       widget-vue-deps:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    groups:
+      github-actions-deps:
         patterns: ["*"]
