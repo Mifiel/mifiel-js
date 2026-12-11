@@ -1,0 +1,5 @@
+/.github/workflows/ @genaromadrid @alejandro25262
+/.github/CODEOWNERS @genaromadrid @alejandro25262
+/RELEASING.md @genaromadrid @alejandro25262
+/package.json @genaromadrid @alejandro25262
+/lerna.json @genaromadrid @alejandro25262
