@@ -91,12 +91,6 @@ jobs:
           node-version: 22.x
           registry-url: https://registry.npmjs.org
       - name: Ensure npm supports trusted publishing
-        run: |
-          NPM_VERSION="$(npm --version)"
-          node -e "
-            const p = process.argv[1].split('.').map(Number);
-            const ok = p[0] > 11 || (p[0] === 11 && (p[1] > 5 || (p[1] === 5 && p[2] >= 1)));
-            process.exit(ok ? 0 : 1);
-          " "$NPM_VERSION" || npm install -g npm@11.5.1
+        run: npm install -g npm@^11.5.1
       - name: Publish to npm
         run: npm publish ./*.tgz --provenance --access public
