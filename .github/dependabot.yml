@@ -9,9 +9,9 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
-    # DEV-570: 3-day cooldown on npm version updates. Security updates are not delayed.
+    # Match pnpm minimumReleaseAge (7 days). Security updates are not delayed.
     cooldown:
-      default-days: 3
+      default-days: 7
     commit-message:
       prefix: "chore"
       include: "scope"
